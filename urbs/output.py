@@ -57,6 +57,7 @@ def get_constants(instance):
     # IEW RELEVANT                                                           #
     #                                                                        #
     ##########################################################################
+    overnight_capex = get_entity(instance, "cost_overnight_capex_direct")
 
     # OPTION 1: If get_entities supports lists
     minerals_df = get_entities(
@@ -264,6 +265,7 @@ def get_constants(instance):
         bd_one_tech_base,
         costs_extension,
         new_balance,
+        overnight_capex
     )
 
 

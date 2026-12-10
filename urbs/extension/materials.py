@@ -866,6 +866,154 @@ class StockpileHoldingCostRule(AbstractConstraint):
         return m.cost_stockpile_holding[stf] == (equipment_stock_cost + material_stock_cost) * f_cost
 
 
+CAPEX_REPORTING_TECHS = ("solarPV", "windon", "windoff")
+
+
+class OvernightCapexDirectTechRule(AbstractConstraint):
+    """
+    Linear accounting constraint computing annual UNDISCOUNTED direct overnight
+    CAPEX spend (k€) per technology (solarPV, windon, windoff), excluding
+    BOS operational costs (OPEX_f, OPEX_v) and shared raw-material costs
+    (allocated post-solve to preserve linearity).
+    """
+
+    def apply_rule(self, m, stf, tech):
+        if tech not in CAPEX_REPORTING_TECHS:
+            return pyomo.Constraint.Skip
+
+        # Pure Capital Recovery Factor for manufacturing factories (i=7.1%, n=25y)
+        i_wacc = 0.071
+        n_mfg = 25
+        crf_mfg = (i_wacc * (1 + i_wacc) ** n_mfg) / ((1 + i_wacc) ** n_mfg - 1)
+        holding_cost = 27500  # k€/GW (matches StockpileHoldingCostRule)
+
+        valid_stages = [
+            stage for (t, stage) in m.tech_stage_combinations if t == tech
+        ]
+
+        # 1. BOS overnight CAPEX (undiscounted, NOT annualized)
+        bos_capex = 0
+        has_bos_windoff = False
+        if hasattr(m, "cost_bos_capex"):
+            bos_capex += sum(
+                m.capacity_ext_new[stf, loc, tech] * m.cost_bos_capex[stf, loc, tech]
+                for loc in m.location
+                if (stf, loc, tech) in m.cost_bos_capex
+            )
+            if tech == "windoff" and any(
+                value(m.cost_bos_capex[stf, loc, "windoff"]) > 0
+                for loc in m.location
+                if (stf, loc, "windoff") in m.cost_bos_capex
+            ):
+                has_bos_windoff = True
+
+        if tech == "windoff" and not has_bos_windoff:
+            bos_capex += sum(
+                m.capacity_ext_new[stf, loc, "windoff"] * 250000
+                for loc in m.location
+            )
+
+        # 2. Annualized manufacturing factory CAPEX across active vintages (y <= stf)
+        active_vintages = [y for y in m.stf if y <= stf and (stf - y) < n_mfg]
+        mfg_capex_ann = 0
+        for y in active_vintages:
+            vintage_gross = sum(
+                m.processing_cap_new[y, loc, tech, stage]
+                * m.cost_capex[y, loc, tech, stage]
+                for loc in m.location
+                for stage in valid_stages
+            )
+            vintage_savings = 0
+            if hasattr(m, "PRICEREDUCTION_CAPEX_ONETECH_TOTAL"):
+                vintage_savings = sum(
+                    m.PRICEREDUCTION_CAPEX_ONETECH_TOTAL[y, loc, tech, stage]
+                    for loc in m.location
+                    for stage in valid_stages
+                    if (y, loc, tech, stage) in m.PRICEREDUCTION_CAPEX_ONETECH_TOTAL
+                )
+            mfg_capex_ann += (vintage_gross - vintage_savings) * crf_mfg
+
+        # 3. Factory Fixed + Variable O&M + bulk downstream materials (net of EoS)
+        mfg_fixed = sum(
+            m.capacity_processing_total[stf, loc, tech, stage]
+            * m.cost_fixed[stf, loc, tech, stage]
+            for loc in m.location
+            for stage in valid_stages
+        )
+        mfg_var = sum(
+            m.capacity_produced_output[stf, loc, tech, stage]
+            * (
+                m.cost_variable[stf, loc, tech, stage]
+                + m.material_downstream_manufacturing_cost[stf, loc, tech, stage]
+            )
+            for loc in m.location
+            for stage in valid_stages
+        )
+        mfg_elec = sum(
+            m.cost_electricity[stf] * m.FACTORY_ENERGY_ANNUAL[stf, loc, tech]
+            for loc in m.location
+        )
+
+        savings_fom = 0
+        if hasattr(m, "PRICEREDUCTION_FOM_ONETECH_TOTAL"):
+            savings_fom = sum(
+                m.PRICEREDUCTION_FOM_ONETECH_TOTAL[stf, loc, tech, stage]
+                for loc in m.location
+                for stage in valid_stages
+                if (stf, loc, tech, stage) in m.PRICEREDUCTION_FOM_ONETECH_TOTAL
+            )
+        savings_var = 0
+        if hasattr(m, "PRICEREDUCTION_ONETECH_TOTAL"):
+            savings_var = sum(
+                m.PRICEREDUCTION_ONETECH_TOTAL[stf, loc, tech, stage]
+                for loc in m.location
+                for stage in valid_stages
+                if (stf, loc, tech, stage) in m.PRICEREDUCTION_ONETECH_TOTAL
+            )
+        savings_bulk = 0
+        if hasattr(m, "PRICEREDUCTION_BULKMAT_ONETECH_TOTAL"):
+            savings_bulk = sum(
+                m.PRICEREDUCTION_BULKMAT_ONETECH_TOTAL[stf, loc, tech, stage]
+                for loc in m.location
+                for stage in valid_stages
+                if (stf, loc, tech, stage) in m.PRICEREDUCTION_BULKMAT_ONETECH_TOTAL
+            )
+
+        # 4. Imported components
+        imported_parts = sum(
+            m.capacity_imported[stf, loc, tech, stage]
+            * m.cost_import_part[stf, loc, tech, stage]
+            for loc in m.location
+            for stage in valid_stages
+        )
+
+        # 5. Direct scrap processing & equipment stockpile holding costs
+        scrap_cost = sum(m.cost_scrap[stf, loc, tech] for loc in m.location)
+        equip_holding = (
+            sum(
+                m.stock_domestic[stf, loc, tech, stage]
+                + m.stock_imported[stf, loc, tech, stage]
+                for loc in m.location
+                for stage in valid_stages
+            )
+            * holding_cost
+        )
+
+        total_direct = (
+            bos_capex
+            + mfg_capex_ann
+            + mfg_fixed
+            + mfg_var
+            + mfg_elec
+            - savings_fom
+            - savings_var
+            - savings_bulk
+            + imported_parts
+            + scrap_cost
+            + equip_holding
+        )
+        return m.cost_overnight_capex_direct[stf, tech] == total_direct
+
 ##################################################################################
 # REGISTRATION
 ##################################################################################
@@ -984,5 +1132,18 @@ def apply_material_constraints(m):
             name,
             pyomo.Constraint(m.stf, rule=lambda m, y: constraint_obj.apply_rule(m, y)),
         )
+
+        # GROUP 6: Tech-level Overnight CAPEX Accounting (solarPV, windon, windoff)
+    if not hasattr(m, "cost_overnight_capex_direct"):
+         m.cost_overnight_capex_direct = pyomo.Var(
+               m.stf, m.tech, within=pyomo.Reals
+        )
+
+    capex_direct_rule = OvernightCapexDirectTechRule()
+    m.OvernightCapexDirectTechRule = pyomo.Constraint(
+        m.stf,
+        m.tech,
+        rule=lambda m, y, k, obj=capex_direct_rule: obj.apply_rule(m, y, k),
+    )
 
     print("✅ All manufacturing constraints registered successfully (Robust Mode).")

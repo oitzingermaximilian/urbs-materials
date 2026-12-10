@@ -24,6 +24,7 @@ import os
 import shutil
 import tempfile
 import argparse
+import re
 import pandas as pd
 import numpy as np
 
@@ -155,6 +156,14 @@ def compute_portfolio_lcoe(data, discount_rate=0.03, thermal_flh=5000.0, target_
             inst_cap = float(r["inst-cap"]) if pd.notna(r["inst-cap"]) else 0.0
             cap_up = float(r["cap-up"]) if pd.notna(r["cap-up"]) else 0.0
 
+            vintage_match = re.search(r"_(\d{4})(?:_|$)", p_name)
+            vintage_year = int(vintage_match.group(1)) if vintage_match else yr
+            existing_asset = (
+                vintage_year < yr
+                or ("Nuclear_Plant_2024_" in p_name and p_name.endswith(("_old", "_mid")))
+            )
+            investment_mode = "Existing/sunk" if existing_asset else "New build"
+
             # Use the specified discount rate (or process wacc)
             alpha = annuity_factor(discount_rate, depr)
 
@@ -193,6 +202,13 @@ def compute_portfolio_lcoe(data, discount_rate=0.03, thermal_flh=5000.0, target_
             fix_mwh = fix_cost / flh
             total_lcoe = capex_mwh + fix_mwh + var_cost + fuel_cost_mwh + co2_cost_mwh
 
+            # Sunk-cost view: remove annuitized CAPEX for capacity that already
+            # existed before the target year. Fixed OPEX remains avoidable
+            # operating cost; SRMC is the fully dispatch-variable component.
+            sunk_adjusted_lcoe = (
+                0.0 if existing_asset else capex_mwh
+            ) + fix_mwh + var_cost + fuel_cost_mwh + co2_cost_mwh
+
             # Short-run marginal cost (SRMC): variable + fuel + CO2
             srmc = var_cost + fuel_cost_mwh + co2_cost_mwh
 
@@ -211,6 +227,9 @@ def compute_portfolio_lcoe(data, discount_rate=0.03, thermal_flh=5000.0, target_
                 "CO2_EUR_MWh": co2_cost_mwh,
                 "SRMC_EUR_MWh": srmc,
                 "LCOE_Total_EUR_MWh": total_lcoe,
+                "Sunk_Adjusted_LCOE_EUR_MWh": sunk_adjusted_lcoe,
+                "Vintage_Year": vintage_year,
+                "Investment_Mode": investment_mode,
             })
 
     # -------------------------------------------------------------
@@ -255,6 +274,9 @@ def compute_portfolio_lcoe(data, discount_rate=0.03, thermal_flh=5000.0, target_
                 "CO2_EUR_MWh": 0.0,
                 "SRMC_EUR_MWh": bos_opexv,
                 "LCOE_Total_EUR_MWh": tot_lcoe,
+                "Sunk_Adjusted_LCOE_EUR_MWh": tot_lcoe,
+                "Vintage_Year": yr,
+                "Investment_Mode": "New build",
             })
 
     return pd.DataFrame(records)
@@ -321,6 +343,42 @@ def main():
     out_csv = "lcoe_analysis/portfolio_lcoe_summary.csv"
     df.to_csv(out_csv, index=False)
     print(f"\n[OK] Full analysis saved to: {out_csv}")
+
+    # Focused Nuclear vs. fossil-CCS diagnostic.
+    # Total LCOE includes annuitized CAPEX and is appropriate for a new-build decision.
+    # Sunk-adjusted LCOE removes CAPEX for vintages that predate the target year.
+    comparison = df[
+        df["Technology"].str.contains("Nuclear", case=False, na=False)
+        | df["Technology"].str.contains("CCUS", case=False, na=False)
+    ].copy()
+    comparison = comparison[
+        comparison["Year"].isin(years_to_show)
+    ].sort_values(["Year", "LCOE_Total_EUR_MWh"])
+
+    comparison_csv = "lcoe_analysis/nuclear_vs_fossil_ccs_lcoe.csv"
+    comparison.to_csv(comparison_csv, index=False)
+    print(f"[OK] Nuclear vs. fossil CCS comparison saved to: {comparison_csv}")
+
+    if not comparison.empty:
+        print("\n" + "="*110)
+        print("  NUCLEAR VS. FOSSIL CCS DIAGNOSTIC")
+        print("  LCOE = annuitized CAPEX + fixed OPEX + variable/fuel/CO2 costs")
+        print("  Sunk-adjusted = CAPEX removed only for vintages older than the target year")
+        print("="*110)
+        comparison_cols = [
+            "Year", "Technology", "Investment_Mode", "Vintage_Year", "FLH",
+            "CAPEX_EUR_MWh", "Fixed_OPEX_EUR_MWh", "SRMC_EUR_MWh",
+            "Sunk_Adjusted_LCOE_EUR_MWh", "LCOE_Total_EUR_MWh",
+        ]
+        comparison_formatters = {
+            "FLH": "{:.0f}h".format,
+            "CAPEX_EUR_MWh": "{:.1f}".format,
+            "Fixed_OPEX_EUR_MWh": "{:.1f}".format,
+            "SRMC_EUR_MWh": "{:.1f}".format,
+            "Sunk_Adjusted_LCOE_EUR_MWh": "{:.2f} €/MWh".format,
+            "LCOE_Total_EUR_MWh": "{:.2f} €/MWh".format,
+        }
+        print(comparison[comparison_cols].to_string(index=False, formatters=comparison_formatters))
 
 
 if __name__ == "__main__":

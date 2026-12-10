@@ -7,6 +7,7 @@ from pathlib import Path
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 from matplotlib.ticker import (
+    FuncFormatter,
     StrMethodFormatter,
     MultipleLocator,
     AutoMinorLocator,
@@ -43,13 +44,13 @@ if not BASE_DIR.exists():
     BASE_DIR = Path("result/results_server_201026")
 SCENARIO = "LR4_nzia_40_crma_35_materials_base"
 FILE_PATH = BASE_DIR / SCENARIO / f"{SCENARIO}.xlsx"
-PLOT_OUTPUT_DIR = PROJECT_DIR / "plots" / "baseline" 
+PLOT_OUTPUT_DIR = PROJECT_DIR / "plots" / "baseline"
 
 # ================= DISTINCT COLOR PALETTE =================
 TECH_COLORS = {
     "Solar PV": "#E69F00",
-    "Onshore Wind": "#66C2A5",
-    "Offshore Wind": "#00876C",
+    "Onshore wind": "#66C2A5",
+    "Offshore wind": "#00876C",
     "Hydropower": "#0072B2",
     "Other RES": "#7F8C8D",
     "Nuclear": "#8E44AD",
@@ -60,8 +61,8 @@ TECH_COLORS = {
 # ================= SORTIERUNG STACK =================
 TECH_ORDER = [
     "Solar PV",
-    "Onshore Wind",
-    "Offshore Wind",
+    "Onshore wind",
+    "Offshore wind",
     "Hydropower",
     "Other RES",
     "Nuclear",
@@ -70,12 +71,12 @@ TECH_ORDER = [
 ]
 
 # ================= SORTIERUNG LEGENDE (2 Zeilen à 4 Einträge) =================
-# Zeile 1: Solar PV, Onshore Wind, Offshore Wind, Hydropower
+# Zeile 1: Solar PV, Onshore wind, Offshore wind, Hydropower
 # Zeile 2: Other RES, Nuclear, Fossil, Fossil w/ CCS
 LEGEND_ORDER = [
     "Solar PV",
-    "Onshore Wind",
-    "Offshore Wind",
+    "Onshore wind",
+    "Offshore wind",
     "Hydropower",
     "Other RES",
     "Nuclear",
@@ -141,9 +142,9 @@ def clean_technology_name(tech_name):
 
     # Wind
     if "windon" in s.lower() or "onshore" in s.lower():
-        return "Onshore Wind"
+        return "Onshore wind"
     if "windoff" in s.lower() or "offshore" in s.lower():
-        return "Offshore Wind"
+        return "Offshore wind"
 
     # Other RES (Biomass)
     if "biomass" in s.lower() or "other res" in s.lower():
@@ -173,7 +174,7 @@ def sort_legend_handles(handles, labels, ncol=4):
     Sorts handles and labels according to LEGEND_ORDER and reorders them
     into column-major order so that matplotlib's column-first filling
     renders row 1 and row 2 in the exact row-wise order requested:
-      Row 1: Solar PV, Onshore Wind, Offshore Wind, Hydropower
+      Row 1: Solar PV, Onshore wind, Offshore wind, Hydropower
       Row 2: Other RES, Nuclear, Fossil, Fossil w/ CCS
     """
     order_dict = {name: i for i, name in enumerate(LEGEND_ORDER)}
@@ -191,6 +192,22 @@ def sort_legend_handles(handles, labels, ncol=4):
                 col_major.append(grid[r][c])
 
     return zip(*col_major)
+
+
+def bordered_legend_handles(labels):
+    """Create bordered legend swatches for both area and bar plots."""
+    handles = []
+    for label in labels:
+        hatch = "//" if ("CCS" in label or "CCUS" in label) else None
+        handles.append(
+            mpatches.Patch(
+                facecolor=get_color(label),
+                edgecolor="black",
+                linewidth=0.5,
+                hatch=hatch,
+            )
+        )
+    return handles
 
 
 # ================= DATEN LADEN =================
@@ -215,9 +232,12 @@ def load_baseline_generation(file_path, start_year=2025, end_year=2050):
 
 def filter_active_capacity(df_cap, df_gen, min_gen_twh=1e-4):
     """
-    Filters capacity data so that only actively generating/contributing
-    technologies are plotted. If a technology generates zero (or <= min_gen_twh)
-    in a given year, its capacity is set to 0.0.
+    Filters capacity data to each technology's active generation window.
+
+    Capacity remains visible between the first and last year in which a
+    technology generates above ``min_gen_twh``. This avoids intermittent gaps
+    in the capacity band while still hiding capacity after the technology's
+    final active year.
     """
     df_merged = pd.merge(
         df_cap,
@@ -227,7 +247,15 @@ def filter_active_capacity(df_cap, df_gen, min_gen_twh=1e-4):
     )
     df_merged["value_twh"] = df_merged["value_twh"].fillna(0.0)
     df_filtered = df_merged.copy()
-    df_filtered.loc[df_filtered["value_twh"] <= min_gen_twh, "value"] = 0.0
+    active = df_filtered["value_twh"] > min_gen_twh
+    active_years = df_filtered["stf"].where(active)
+    first_active_year = active_years.groupby(df_filtered["tech"]).transform("min")
+    last_active_year = active_years.groupby(df_filtered["tech"]).transform("max")
+    in_active_window = (
+        df_filtered["stf"].ge(first_active_year)
+        & df_filtered["stf"].le(last_active_year)
+    )
+    df_filtered.loc[~in_active_window, "value"] = 0.0
     return df_filtered[["stf", "tech", "value"]]
 
 
@@ -270,15 +298,17 @@ def load_capacity_data(
 
     return df_cap_grouped
 
+
 # ================= PLOTTING =================
 def plot_electricity_generation(
     df,
     chart_type="area",
     ylabel="Electricity generated (TWh)",
     output_filename="Fig_Baseline_Electricity_Generation.pdf",
-    label_size=14,
-    tick_size=11,
-    legend_size=11.5,
+    label_size=18,
+    tick_size=15,
+    legend_size=14,
+    figsize=(8.5, 5.2),
 ):
     df_pivot = df.pivot(index="stf", columns="tech", values="value_twh").fillna(0)
 
@@ -291,7 +321,7 @@ def plot_electricity_generation(
     years = df_pivot.index.astype(int)
     colors = [get_color(t) for t in df_pivot.columns]
 
-    fig, ax = plt.subplots(figsize=(8.0, 4.5))
+    fig, ax = plt.subplots(figsize=figsize)
 
     # 1. FORCE DATA INTO Z-ORDER = 1
     if chart_type == "area":
@@ -336,9 +366,11 @@ def plot_electricity_generation(
     ax.set_xlabel(None)
 
     # Tick limits and scales
-    ax.set_ylim(0, 4500)
-    ax.set_yticks([1000, 2000, 3000, 4000])
-    ax.set_yticklabels(["1,000", "2,000", "3,000", "4,000"])
+    max_generation = df_pivot.sum(axis=1).max()
+    generation_limit = max(4500, np.ceil(max_generation * 1.02 / 500) * 500)
+    ax.set_ylim(0, generation_limit)
+    ax.set_yticks([tick for tick in np.arange(1000, generation_limit + 1, 1000)])
+    ax.set_yticklabels([f"{int(tick):,}" for tick in ax.get_yticks()])
 
     xticks = [y for y in [2025, 2030, 2035, 2040, 2045, 2050] if y in years]
     if not xticks:
@@ -378,6 +410,8 @@ def plot_electricity_generation(
 
     raw_handles, raw_labels = ax.get_legend_handles_labels()
     sorted_handles, sorted_labels = sort_legend_handles(raw_handles, raw_labels, ncol=4)
+    if chart_type == "area":
+        sorted_handles = bordered_legend_handles(sorted_labels)
 
     ax.legend(
         sorted_handles,
@@ -392,10 +426,10 @@ def plot_electricity_generation(
         handlelength=1.2,
     )
 
-    plt.tight_layout()
+    fig.subplots_adjust(left=0.12, right=0.98, top=0.96, bottom=0.20)
     PLOT_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     out_path = Path(output_filename) if Path(output_filename).is_absolute() else PLOT_OUTPUT_DIR / output_filename
-    safe_savefig(plt, out_path, format="pdf", bbox_inches="tight")
+    safe_savefig(fig, out_path, format="pdf")
     plt.close()
     print(f"[OK] Erzeugungsplot ({chart_type.upper()}) gespeichert: {out_path}")
 
@@ -406,9 +440,11 @@ def plot_capacity_bar(
     only_active=False,
     ylabel="Active generation capacity (GW)",
     output_filename="Fig_Baseline_Capacity_Bar.pdf",
-    label_size=14,
-    tick_size=11,
-    legend_size=11.5,
+    label_size=18,
+    tick_size=15,
+    legend_size=14,
+    show_legend=False,
+    figsize=(8.5, 5.2),
 ):
     if only_active and df_gen is not None:
         df = filter_active_capacity(df, df_gen)
@@ -423,7 +459,7 @@ def plot_capacity_bar(
     df_pivot = df_pivot[sorted_techs]
     years = df_pivot.index.astype(int)
 
-    fig, ax = plt.subplots(figsize=(8.0, 4.5))
+    fig, ax = plt.subplots(figsize=figsize)
 
     bottom = np.zeros(len(df_pivot))
     width = 0.55 if len(years) > 10 else 1.2
@@ -498,26 +534,27 @@ def plot_capacity_bar(
     ax.yaxis.set_minor_locator(AutoMinorLocator(2))
     # ==============================
 
-    raw_handles, raw_labels = ax.get_legend_handles_labels()
-    sorted_handles, sorted_labels = sort_legend_handles(raw_handles, raw_labels, ncol=4)
+    if show_legend:
+        raw_handles, raw_labels = ax.get_legend_handles_labels()
+        sorted_handles, sorted_labels = sort_legend_handles(raw_handles, raw_labels, ncol=4)
 
-    ax.legend(
-        sorted_handles,
-        sorted_labels,
-        loc="upper center",
-        bbox_to_anchor=(0.5, -0.16),
-        ncol=4,
-        frameon=False,
-        fontsize=legend_size,
-        columnspacing=1.2,
-        handletextpad=0.4,
-        handlelength=1.2,
-    )
+        ax.legend(
+            sorted_handles,
+            sorted_labels,
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.16),
+            ncol=4,
+            frameon=False,
+            fontsize=legend_size,
+            columnspacing=1.2,
+            handletextpad=0.4,
+            handlelength=1.2,
+        )
 
-    plt.tight_layout()
+    fig.subplots_adjust(left=0.12, right=0.98, top=0.96, bottom=0.20)
     PLOT_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     out_path = Path(output_filename) if Path(output_filename).is_absolute() else PLOT_OUTPUT_DIR / output_filename
-    safe_savefig(plt, out_path, format="pdf", bbox_inches="tight")
+    safe_savefig(fig, out_path, format="pdf")
     plt.close()
     print(f"[OK] Kapazitätsplot (BAR) gespeichert: {out_path}")
 
@@ -528,15 +565,15 @@ def plot_combined_capacity_and_generation(
     only_active_cap=True,
     chart_type_cap="bar",
     chart_type_gen="area",
-    ylabel_cap="Active generation capacity (GW)",
+    ylabel_cap="Capacity (GW)",
     ylabel_gen="Electricity generated (TWh)",
-    title_cap="a)",
+    title_cap="(a) Installed generation capacity",
     title_gen="b)",
     output_filename="Fig_Baseline_Capacity_and_Generation_Combined.pdf",
-    label_size=15,
-    tick_size=12,
-    legend_size=12,
-    title_size=14,
+    label_size=18,
+    tick_size=15,
+    legend_size=14,
+    title_size=17,
     figsize=(8.5, 7.6),
 ):
     """
@@ -694,9 +731,13 @@ def plot_combined_capacity_and_generation(
     if title_gen:
         ax_gen.set_title(title_gen, fontsize=title_size, loc="center", fontweight="normal", pad=6)
 
-    ax_gen.set_ylim(0, 4500)
-    ax_gen.set_yticks([1000, 2000, 3000, 4000])
-    ax_gen.set_yticklabels(["1,000", "2,000", "3,000", "4,000"])
+    max_generation = df_gen_pivot.sum(axis=1).max()
+    generation_limit = max(4500, max_generation * 1.1)
+    ax_gen.set_ylim(0, generation_limit)
+    ax_gen.yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
+    ax_gen.yaxis.set_major_formatter(
+        FuncFormatter(lambda value, _: "" if value == 0 else f"{value:,.0f}")
+    )
 
     xticks_gen = [y for y in [2025, 2030, 2035, 2040, 2045, 2050] if y in years_gen]
     if not xticks_gen:
@@ -704,8 +745,11 @@ def plot_combined_capacity_and_generation(
     ax_gen.set_xticks(xticks_gen)
 
     ax_gen.grid(False)
-    for y in [1000, 2000, 3000, 4000]:
-        ax_gen.axhline(y, color="gray", linestyle="--", linewidth=0.8, alpha=0.5, zorder=0)
+    for y in ax_gen.yaxis.get_majorticklocs():
+        if 0 < y < generation_limit:
+            ax_gen.axhline(
+                y, color="gray", linestyle="--", linewidth=0.8, alpha=0.5, zorder=0
+            )
 
     ax_gen.set_axisbelow(False)
     ax_gen.tick_params(
@@ -731,6 +775,7 @@ def plot_combined_capacity_and_generation(
     # ================= 3. UNIFIED SHARED LEGEND =================
     raw_handles, raw_labels = ax_cap.get_legend_handles_labels()
     sorted_handles, sorted_labels = sort_legend_handles(raw_handles, raw_labels, ncol=4)
+    sorted_handles = bordered_legend_handles(sorted_labels)
 
     fig.legend(
         sorted_handles,

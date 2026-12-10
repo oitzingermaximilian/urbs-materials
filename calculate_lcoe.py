@@ -864,6 +864,113 @@ def plot_comparison_svg(
     print(f"[OK] Saved comprehensive 3-panel comparison vector plot: {output_svg}")
 
 
+def plot_sourcing_boxplots_pdf(
+    df: pd.DataFrame,
+    tech_specs: dict,
+    output_pdf: str = "lcoe_analysis/lcoe_sourcing_boxplots.pdf",
+):
+    """Plot sourcing-scenario LCOE ranges for selected years as vertical boxplots."""
+    import matplotlib.pyplot as plt
+
+    try:
+        import scienceplots  # noqa: F401
+        plt.style.use(["science", "ieee", "no-latex"])
+    except Exception:
+        pass
+    plt.rcParams.update(
+        {
+            "text.usetex": False,
+            "font.family": "serif",
+            "font.serif": ["STIXGeneral", "Times New Roman", "DejaVu Serif"],
+            "mathtext.fontset": "cm",
+            "pdf.fonttype": 42,
+            "ps.fonttype": 42,
+        }
+    )
+    years = [2026, 2030, 2040, 2050]
+    scenarios = [
+        "import_lcoe_eur_mwh",
+        "domestic_opt1_0pct_lcoe_eur_mwh",
+        "domestic_opt1_25pct_spec_lcoe_eur_mwh",
+        "domestic_opt1_25pct_cross_lcoe_eur_mwh",
+        "domestic_opt2_0pct_lcoe_eur_mwh",
+        "domestic_opt2_25pct_spec_lcoe_eur_mwh",
+        "domestic_opt2_25pct_cross_lcoe_eur_mwh",
+    ]
+    tech_colors = {
+        "solarPV": "#E69F00",
+        "windon": "#66C2A5",
+        "windoff": "#00876C",
+    }
+    available_years = set(pd.to_numeric(df["Year"], errors="coerce").dropna().astype(int))
+    missing_years = [year for year in years if year not in available_years]
+    if missing_years:
+        raise ValueError(f"Missing requested years in LCOE data: {missing_years}")
+
+    fig, axes = plt.subplots(1, 3, figsize=(7.2, 3.2), sharey=True)
+    all_values = []
+
+    for panel_index, (ax, (tech, cfg)) in enumerate(zip(axes, tech_specs.items())):
+        col_names = [f"{tech}_{suffix}" for suffix in scenarios]
+        missing_columns = [column for column in col_names if column not in df.columns]
+        if missing_columns:
+            raise ValueError(f"Missing sourcing scenario columns for {tech}: {missing_columns}")
+
+        scenario_values_by_year = []
+        for year in years:
+            row = df.loc[df["Year"].astype(int) == year].iloc[0]
+            values = [float(row[column]) for column in col_names]
+            scenario_values_by_year.append(values)
+            all_values.extend(values)
+
+        positions = list(range(1, len(years) + 1))
+        bp = ax.boxplot(
+            scenario_values_by_year,
+            positions=positions,
+            widths=0.48,
+            patch_artist=True,
+            showfliers=False,
+            whis=(0, 100),
+            medianprops={"color": "#222222", "linewidth": 1.1},
+            whiskerprops={"color": "#444444", "linewidth": 0.9},
+            capprops={"color": "#444444", "linewidth": 0.9},
+        )
+        for box in bp["boxes"]:
+            box.set_facecolor(tech_colors[tech])
+            box.set_alpha(0.28)
+            box.set_edgecolor(tech_colors[tech])
+            box.set_linewidth(1.0)
+
+        offsets = [(idx - (len(scenarios) - 1) / 2) * 0.035 for idx in range(len(scenarios))]
+        for year_idx, values in enumerate(scenario_values_by_year):
+            for scenario_idx, value in enumerate(values):
+                ax.scatter(
+                    positions[year_idx] + offsets[scenario_idx],
+                    value,
+                    color="#222222",
+                    s=11,
+                    alpha=0.78,
+                    zorder=3,
+                )
+
+        ax.set_title(f"({chr(97 + panel_index)}) {cfg['name']}", fontsize=9)
+        ax.set_xticks(positions, [str(year) for year in years])
+        ax.tick_params(axis="both", labelsize=8, length=3, width=0.7)
+        ax.grid(axis="y", color="#d9d9d9", linewidth=0.55)
+        ax.set_axisbelow(True)
+        for spine in ax.spines.values():
+            spine.set_linewidth(0.7)
+
+    upper = max(all_values) * 1.06
+    axes[0].set_ylim(bottom=0, top=upper)
+    axes[0].set_ylabel("LCOE (€/MWh)", fontsize=9)
+    fig.tight_layout(w_pad=1.0)
+    os.makedirs(os.path.dirname(os.path.abspath(output_pdf)), exist_ok=True)
+    fig.savefig(output_pdf, format="pdf", bbox_inches="tight")
+    plt.close(fig)
+    print(f"[OK] Saved sourcing-options boxplot PDF: {output_pdf}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Calculate and track Domestic vs. Import LCOE with Recycling Quota.")
     parser.add_argument("--file", "-f", default="Input_urbsextensionv1.xlsx", help="Input workbook path")
@@ -871,6 +978,7 @@ def main():
     parser.add_argument("--quota", "-q", type=float, default=0.25, help="Benchmark recycling quota (default: 0.25)")
     parser.add_argument("--out-excel", default="lcoe_analysis/lcoe_domestic_vs_import.xlsx", help="Output Excel tracking file")
     parser.add_argument("--out-svg", default="lcoe_analysis/lcoe_domestic_vs_import.svg", help="Output SVG comparison plot")
+    parser.add_argument("--out-pdf", default="lcoe_analysis/lcoe_sourcing_boxplots.pdf", help="Output sourcing-options boxplot PDF")
     parser.add_argument("--out-csv", default="lcoe_analysis/lcoe_results.csv", help="Output CSV timeseries file")
     args = parser.parse_args()
 
@@ -942,6 +1050,7 @@ def main():
 
     # Generate Vector Plot
     plot_comparison_svg(df_timeseries, df_sweep, tech_specs, output_svg=args.out_svg)
+    plot_sourcing_boxplots_pdf(df_timeseries, tech_specs, output_pdf=args.out_pdf)
 
 
 if __name__ == "__main__":

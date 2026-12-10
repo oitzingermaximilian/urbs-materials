@@ -56,6 +56,7 @@ def report(instance, filename, report_tuples=None, report_sites_name={}):
         bd_one_tech_base,
         costs_extension,
         new_balance,
+        overnight_capex
     ) = get_constants(instance)
 
     # create spreadsheet writer object
@@ -99,7 +100,7 @@ def report(instance, filename, report_tuples=None, report_sites_name={}):
         bd_one_tech_base.to_excel(writer, sheet_name="bd_one_tech_base")
         costs_extension.to_excel(writer, sheet_name="costs_extension")
         new_balance.to_excel(writer, sheet_name="new_balance")
-
+        overnight_capex.to_excel(writer, sheet_name="overnight_capex")
         #################################################################################
 
         # write constants to spreadsheet

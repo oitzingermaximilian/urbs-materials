@@ -357,6 +357,7 @@ def apply_variables(m):
     )
 
     # --- 5. COSTS ---
+    m.cost_overnight_capex_direct = pyomo.Var(m.stf, m.tech, domain=pyomo.NonNegativeReals)
     # NOM: C^{capex}_{y} | Total CAPEX Extension | EUR
     m.cost_capex_total_extension = pyomo.Var(m.stf, domain=pyomo.NonNegativeReals)
 
